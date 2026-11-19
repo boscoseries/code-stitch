@@ -1,4 +1,4 @@
-from stitch.projects import get_project, touches_disallowed_path
+from app.projects import get_project, touches_disallowed_path
 
 
 def test_known_service_resolves():

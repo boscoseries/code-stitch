@@ -2,9 +2,9 @@ import logging
 
 from fastapi import FastAPI, HTTPException, Request
 
-from stitch.schema import ErrorReport
-from stitch.security import verify_signature
-from stitch.tasks import process_error_report
+from app.schema import ErrorReport
+from app.security import verify_signature
+from app.tasks import process_error_report
 
 logger = logging.getLogger(__name__)
 

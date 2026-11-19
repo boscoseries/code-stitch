@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 
-from stitch.config import settings
+from app.config import settings
 
 
 def verify_signature(body: bytes, header_value: str) -> bool:

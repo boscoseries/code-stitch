@@ -1,5 +1,4 @@
-version: "3.7"
-
+# Two entry points share this image — the ingest API and the Celery worker.
 services:
   redis:
     image: redis:7-alpine
@@ -10,23 +9,33 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: stitch-ingest
-    command: uvicorn stitch.main:app --host 0.0.0.0 --port 8090
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8090
     ports:
       - "8090:8090"
     env_file:
       - .env
+    environment:
+      # Inside compose, Redis is the `redis` service, not localhost. This overrides REDIS_URL from .env.
+      REDIS_URL: redis://redis:6379/1
+    volumes:
+      - ./stitch-github-2026-07-28.private-key.pem:/app/github-app.pem:ro
     depends_on:
       - redis
     restart: unless-stopped
 
-  worker:
+  celery-worker:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: stitch-worker
-    command: celery -A stitch.celery_app worker --loglevel=info
+    command: celery -A app.celery_app worker --loglevel=info
     env_file:
       - .env
+    environment:
+      # Inside compose, Redis is the `redis` service, not localhost. This overrides REDIS_URL from .env.
+      REDIS_URL: redis://redis:6379/1
+    volumes:
+      - ./stitch-github-2026-07-28.private-key.pem:/app/github-app.pem:ro
     depends_on:
       - redis
     restart: unless-stopped

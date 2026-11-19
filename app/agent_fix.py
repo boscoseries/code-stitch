@@ -7,9 +7,9 @@ import git
 from claude_agent_sdk import ClaudeAgentOptions, query
 from pydantic import BaseModel
 
-from stitch.blame import BlameCandidate
-from stitch.projects import touches_disallowed_path
-from stitch.schema import ErrorReport
+from app.blame import BlameCandidate
+from app.projects import touches_disallowed_path
+from app.schema import ErrorReport
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,18 @@ Rules:
 async def _run_query(prompt: str, repo_path: Path) -> str:
     options = ClaudeAgentOptions(
         cwd=str(repo_path),
-        allowed_tools=["Read", "Write", "Edit", "Bash"],
+        # Least privilege: file tools plus read-only git. No blanket Bash — the agent can't
+        # curl, read env vars, or run arbitrary commands. The pipeline runs the tests itself.
+        allowed_tools=[
+            "Read", "Write", "Edit", "Glob", "Grep",
+            "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+        ],
+        disallowed_tools=[
+            "WebFetch", "WebSearch",
+            "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)", "Bash(env:*)", "Bash(printenv:*)",
+            "Bash(git push:*)", "Bash(git remote:*)", "Bash(git config:*)",
+            "Read(**/*.pem)", "Read(**/.env*)",
+        ],
         permission_mode="acceptEdits",
         system_prompt="You are fixing a single production bug in an existing codebase. Be surgical.",
     )

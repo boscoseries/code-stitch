@@ -2,8 +2,8 @@ from pathlib import Path
 
 import git
 
-import stitch.agent_fix as agent_fix
-from stitch.schema import ErrorReport
+import app.agent_fix as agent_fix
+from app.schema import ErrorReport
 
 
 def _init_repo(tmp_path: Path) -> git.Repo:

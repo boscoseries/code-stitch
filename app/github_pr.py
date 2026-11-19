@@ -2,8 +2,8 @@ from urllib.parse import urlparse
 
 from github import Auth, Github, GithubIntegration
 
-from stitch.config import settings
-from stitch.projects import ProjectConfig
+from app.config import settings
+from app.projects import ProjectConfig
 
 
 def _repo_full_name(repo_url: str) -> str:
@@ -20,7 +20,7 @@ def get_installation_token(project: ProjectConfig) -> str:
             f"(expected env var {project.github_installation_id_env})"
         )
 
-    auth = Auth.AppAuth(settings.github_app_id, settings.github_app_private_key)
+    auth = Auth.AppAuth(settings.github_app_id, settings.github_app_private_key())
     integration = GithubIntegration(auth=auth)
     return integration.get_access_token(installation_id).token
 
@@ -35,3 +35,13 @@ def open_pull_request(project: ProjectConfig, branch_name: str, title: str, body
     repo = gh.get_repo(_repo_full_name(project.repo_url))
     pr = repo.create_pull(title=title, body=body, head=branch_name, base=project.default_branch)
     return pr.html_url
+
+
+def find_open_pull_request(project: ProjectConfig, branch_name: str, token: str) -> str | None:
+    """Return the URL of an open PR from branch_name, if one exists."""
+    gh = Github(auth=Auth.Token(token))
+    repo = gh.get_repo(_repo_full_name(project.repo_url))
+    owner = repo.owner.login
+    for pr in repo.get_pulls(state="open", head=f"{owner}:{branch_name}", base=project.default_branch):
+        return pr.html_url
+    return None

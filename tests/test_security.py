@@ -1,8 +1,8 @@
 import hashlib
 import hmac
 
-from stitch.config import settings
-from stitch.security import verify_signature
+from app.config import settings
+from app.security import verify_signature
 
 
 def _sign(body: bytes) -> str:

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import git
 
-from stitch.blame import Frame, find_blame_candidates
+from app.blame import Frame, find_blame_candidates
 
 
 def _make_repo(tmp_path: Path):

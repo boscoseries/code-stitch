@@ -3,7 +3,7 @@ from pathlib import Path
 
 import git
 
-from stitch.config import settings
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 

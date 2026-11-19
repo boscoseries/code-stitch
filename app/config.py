@@ -1,4 +1,6 @@
-from pydantic_settings import BaseSettings
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -8,7 +10,10 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
 
     github_app_id: str = ""
-    github_app_private_key: str = ""
+    github_app_private_key_path: str = ""
+
+    def github_app_private_key(self) -> str:
+        return Path(self.github_app_private_key_path).read_text()
 
     workdir_root: str = "/tmp/stitch-work"
     claim_ttl_seconds: int = 1800
@@ -26,8 +31,9 @@ class Settings(BaseSettings):
     git_author_name: str = "Stitch Autofix Bot"
     git_author_email: str = "stitch-bot@users.noreply.github.com"
 
-    class Config:
-        env_file = ".env"
+    # .env also holds keys that aren't Settings fields (e.g. per-project installation ids
+    # read straight from os.environ), so extras must be ignored rather than rejected.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
 settings = Settings()
