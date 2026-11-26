@@ -27,6 +27,7 @@ RUN --mount=type=cache,target=/root/.cache/pypoetry \
 
 # App code last, so code edits don't invalidate the dependency layer.
 COPY app/ ./app/
+COPY scripts/ ./scripts/
 
 # Two entry points share this image — the ingest API and the Celery worker.
 # Which one runs is decided by the compose/deploy command, not baked in here.

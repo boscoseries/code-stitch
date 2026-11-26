@@ -34,6 +34,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(tasks.git_ops, "clone_or_update", lambda url, path: path.mkdir(parents=True, exist_ok=True) or SimpleNamespace())
     monkeypatch.setattr(tasks.git_ops, "checkout_commit", lambda *a: None)
     monkeypatch.setattr(tasks.git_ops, "new_branch", lambda *a: None)
+    monkeypatch.setattr(tasks.git_ops, "branches_containing", lambda *a: [])
     monkeypatch.setattr(tasks.blame, "extract_frames", lambda t: [])
     monkeypatch.setattr(tasks.blame, "find_blame_candidates", lambda r, f: [])
     monkeypatch.setattr(tasks.github_pr, "get_installation_token", lambda p: "tok")
@@ -43,7 +44,7 @@ def env(monkeypatch, tmp_path):
 
 def test_failed_tests_notify_and_cleanup(env, monkeypatch):
     monkeypatch.setattr(tasks, "run_fix_agent", lambda *a: FixResult(patched=True, summary="s"))
-    monkeypatch.setattr(tasks, "run_tests", lambda *a: TestResult(passed=False, output="FAILED"))
+    monkeypatch.setattr(tasks, "run_tests", lambda *a, **k: TestResult(passed=False, output="FAILED"))
 
     tasks.process_error_report.run(_report_dict())
 

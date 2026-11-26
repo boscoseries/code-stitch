@@ -30,18 +30,22 @@ def authenticated_push_url(repo_url: str, token: str) -> str:
     return parsed._replace(netloc=f"x-access-token:{token}@{parsed.netloc}").geturl()
 
 
-def open_pull_request(project: ProjectConfig, branch_name: str, title: str, body: str, token: str) -> str:
+def open_pull_request(
+    project: ProjectConfig, branch_name: str, title: str, body: str, token: str, base_branch: str | None = None
+) -> str:
     gh = Github(auth=Auth.Token(token))
     repo = gh.get_repo(_repo_full_name(project.repo_url))
-    pr = repo.create_pull(title=title, body=body, head=branch_name, base=project.default_branch)
+    pr = repo.create_pull(title=title, body=body, head=branch_name, base=base_branch or project.default_branch)
     return pr.html_url
 
 
-def find_open_pull_request(project: ProjectConfig, branch_name: str, token: str) -> str | None:
+def find_open_pull_request(
+    project: ProjectConfig, branch_name: str, token: str, base_branch: str | None = None
+) -> str | None:
     """Return the URL of an open PR from branch_name, if one exists."""
     gh = Github(auth=Auth.Token(token))
     repo = gh.get_repo(_repo_full_name(project.repo_url))
     owner = repo.owner.login
-    for pr in repo.get_pulls(state="open", head=f"{owner}:{branch_name}", base=project.default_branch):
+    for pr in repo.get_pulls(state="open", head=f"{owner}:{branch_name}", base=base_branch or project.default_branch):
         return pr.html_url
     return None

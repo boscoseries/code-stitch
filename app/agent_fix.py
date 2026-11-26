@@ -75,7 +75,9 @@ async def _run_query(prompt: str, repo_path: Path) -> str:
             if block_text:
                 final_text_parts.append(block_text)
 
-    return "\n".join(final_text_parts[-3:])
+    # The SDK emits the final text twice (assistant block + result message); drop exact repeats.
+    unique_parts = list(dict.fromkeys(final_text_parts))
+    return "\n".join(unique_parts[-3:])
 
 
 def _uncommitted_changed_paths(repo: git.Repo) -> list[str]:

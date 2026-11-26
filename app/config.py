@@ -16,6 +16,9 @@ class Settings(BaseSettings):
         return Path(self.github_app_private_key_path).read_text()
 
     workdir_root: str = "/tmp/stitch-work"
+    # Persistent (volume-backed in Docker): per-project venvs and poetry's download cache.
+    venv_root: str = "/var/cache/stitch/venvs"
+    poetry_cache_dir: str = "/var/cache/stitch/poetry"
     claim_ttl_seconds: int = 1800
     notify_dedupe_ttl_seconds: int = 86400
 

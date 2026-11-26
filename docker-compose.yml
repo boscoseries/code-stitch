@@ -36,6 +36,25 @@ services:
       REDIS_URL: redis://redis:6379/1
     volumes:
       - ./stitch-github-2026-07-28.private-key.pem:/app/github-app.pem:ro
+      - stitch-cache:/var/cache/stitch
     depends_on:
       - redis
     restart: unless-stopped
+
+  # Celery monitoring UI at http://localhost:5555. Bound to localhost only; set
+  # FLOWER_BASIC_AUTH=user:password in .env before exposing it any further.
+  flower:
+    image: mher/flower:2.0.1
+    container_name: stitch-flower
+    command: celery --broker=redis://redis:6379/1 flower --port=5555
+    ports:
+      - "127.0.0.1:5555:5555"
+    environment:
+      FLOWER_BASIC_AUTH: ${FLOWER_BASIC_AUTH:-}
+    depends_on:
+      - redis
+      - celery-worker
+    restart: unless-stopped
+
+volumes:
+  stitch-cache:

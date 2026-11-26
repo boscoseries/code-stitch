@@ -62,8 +62,14 @@ def process_error_report(self, report_dict: dict) -> None:
 
         branch_name = f"fix/{report.fingerprint[:12]}"
 
+        # Target the branch the reported commit lives on, not blindly the default branch.
+        base_branch = git_ops.choose_base_branch(
+            project.default_branch, git_ops.branches_containing(repo, report.git_commit_sha)
+        )
+        logger.info(f"[stitch] {report.fingerprint}: PR base branch = {base_branch}")
+
         token = github_pr.get_installation_token(project)
-        existing_pr = github_pr.find_open_pull_request(project, branch_name, token)
+        existing_pr = github_pr.find_open_pull_request(project, branch_name, token, base_branch)
         if existing_pr:
             logger.info(f"[stitch] {report.fingerprint} already has an open PR: {existing_pr} — skipping")
             return
@@ -77,10 +83,11 @@ def process_error_report(self, report_dict: dict) -> None:
             notify.notify_failure(report.fingerprint, report.service_name, f"No usable fix: {reason}")
             return
 
-        test_result = run_tests(workdir, project.setup_commands, project.test_command)
+        test_result = run_tests(workdir, project.setup_commands, project.test_command, venv_key=project.service_name)
         if not test_result.passed:
             logger.info(f"[stitch] fix for {report.fingerprint} failed tests — skipping PR")
             tail = test_result.output[-1500:]
+            logger.info(f"[stitch] test output tail for {report.fingerprint}:\n{tail}")
             notify.notify_failure(
                 report.fingerprint, report.service_name, f"Generated fix failed the test suite.\n\n{tail}"
             )
@@ -111,6 +118,7 @@ def process_error_report(self, report_dict: dict) -> None:
             title=f"Autofix: {report.exception_type} in {report.service_name}",
             body=body,
             token=token,
+            base_branch=base_branch,
         )
 
         notify.notify_pr_opened(report.fingerprint, report.service_name, pr_url, fix_result.summary)
