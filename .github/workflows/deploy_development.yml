@@ -28,12 +28,9 @@ jobs:
           script_stop: true
           script: |
             set -e
-            cd "${{ secrets.APP_PATH }}"
-
-            # Secrets that are never in git must already be on the server.
-            test -f .env || { echo ".env is missing in $(pwd)"; exit 1; }
-            ls ./*.pem >/dev/null 2>&1 || { echo "GitHub App private key (.pem) is missing in $(pwd)"; exit 1; }
-
+            cd home/dev-servers/stitch
+            eval "$(ssh-agent -s)"
+            ssh-add ~/.ssh/id_ed25519_stitch
             git checkout develop
             git pull --ff-only origin develop
             docker compose up -d --build
