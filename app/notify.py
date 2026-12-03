@@ -32,6 +32,35 @@ def _already_notified_failure(fingerprint: str, client=None) -> bool:
     return not client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
 
 
+def _already_notified_duplicate(fingerprint: str, client=None) -> bool:
+    client = client or _get_client()
+    key = f"stitch:notified-duplicate:{fingerprint}"
+    return not client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
+
+
+_DUPLICATE_STATE_NOTE = {
+    "open": "The PR is still awaiting review.",
+    "merged": "The PR was merged, so the fix may not be deployed to the reporting environment yet.",
+    "closed": "The PR was closed without merging, so Stitch will not try again. This needs a person.",
+}
+
+
+def notify_duplicate(fingerprint: str, service_name: str, pr_url: str, state: str, client=None) -> None:
+    """The error is still being reported although Stitch already has a PR for it.
+
+    At most one message per fingerprint per dedupe window, however often the error repeats.
+    """
+    if _already_notified_duplicate(fingerprint, client=client):
+        return
+
+    _dispatch(
+        f"[Stitch] {service_name} error still occurring ({state} PR)",
+        f"{service_name} is still reporting an error Stitch already has a PR for.\n"
+        f"PR ({state}): {pr_url}\n{_DUPLICATE_STATE_NOTE.get(state, '')}\n"
+        f"Fingerprint: {fingerprint}",
+    )
+
+
 def _dispatch(subject: str, message: str) -> None:
     if settings.slack_webhook_url:
         try:

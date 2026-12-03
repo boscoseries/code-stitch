@@ -63,6 +63,7 @@ def process_error_report(self, report_dict: dict) -> None:
             logger.info(
                 f"[stitch] {report.fingerprint} already has a {existing.state} PR: {existing.url} — skipping"
             )
+            notify.notify_duplicate(report.fingerprint, report.service_name, existing.url, existing.state)
             return
 
         repo = git_ops.clone_or_update(project.repo_url, workdir, token=token)

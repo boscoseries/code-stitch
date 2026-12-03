@@ -31,6 +31,7 @@ def env(monkeypatch, tmp_path):
     failures = []
     monkeypatch.setattr(tasks.notify, "notify_failure", lambda fp, svc, reason, **k: failures.append(reason))
     monkeypatch.setattr(tasks.notify, "notify_pr_opened", lambda *a, **k: None)
+    monkeypatch.setattr(tasks.notify, "notify_duplicate", lambda *a, **k: None)
 
     monkeypatch.setattr(tasks.git_ops, "clone_or_update", lambda url, path, **k: path.mkdir(parents=True, exist_ok=True) or SimpleNamespace())
     monkeypatch.setattr(tasks.git_ops, "checkout_commit", lambda *a, **k: None)
@@ -75,6 +76,19 @@ def test_existing_pr_in_any_state_skips_all_work(env, monkeypatch, state):
     tasks.process_error_report.run(_report_dict())
 
     assert not cloned and not ran_agent  # the check runs before any clone or agent work
+
+
+@pytest.mark.parametrize("state", ["open", "merged", "closed"])
+def test_existing_pr_sends_a_duplicate_notification(env, monkeypatch, state):
+    monkeypatch.setattr(
+        tasks.github_pr, "find_pull_request", lambda *a: ExistingPullRequest("http://pr/1", state)
+    )
+    sent = []
+    monkeypatch.setattr(tasks.notify, "notify_duplicate", lambda *a, **k: sent.append(a))
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert sent == [("abcdef1234567890", "axon-api", "http://pr/1", state)]
 
 
 def test_pr_lookup_is_by_fingerprint_branch(env, monkeypatch):

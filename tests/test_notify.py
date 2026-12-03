@@ -31,6 +31,20 @@ def test_failure_and_success_notifications_are_independent(monkeypatch):
     assert len(sent) == 2
 
 
+def test_duplicate_notification_once_per_fingerprint_for_every_pr_state(monkeypatch):
+    sent = _capture(monkeypatch)
+    client = fakeredis.FakeRedis()
+
+    for fp, state in (("fp1", "open"), ("fp2", "merged"), ("fp3", "closed")):
+        notify.notify_duplicate(fp, "axon-api", "http://pr", state, client=client)
+        notify.notify_duplicate(fp, "axon-api", "http://pr", state, client=client)  # repeat: silent
+
+    assert len(sent) == 3
+    assert "awaiting review" in sent[0][1]
+    assert "deployed" in sent[1][1]
+    assert "closed without merging" in sent[2][1]
+
+
 def test_email_goes_to_all_admins(monkeypatch):
     monkeypatch.setattr(notify.settings, "admin_emails", "a@x.com, b@x.com")
     monkeypatch.setattr(notify.settings, "smtp_host", "smtp.test")
