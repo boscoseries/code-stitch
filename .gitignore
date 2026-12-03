@@ -8,3 +8,7 @@ __pycache__/
 !.env.example
 *.pem
 venv/
+
+# large wheels fetched by scripts/fetch_wheels.sh
+wheels/*.whl
+wheels/fetch.log

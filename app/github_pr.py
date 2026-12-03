@@ -1,3 +1,4 @@
+from typing import NamedTuple, Optional
 from urllib.parse import urlparse
 
 from github import Auth, Github, GithubIntegration
@@ -39,13 +40,24 @@ def open_pull_request(
     return pr.html_url
 
 
-def find_open_pull_request(
-    project: ProjectConfig, branch_name: str, token: str, base_branch: str | None = None
-) -> str | None:
-    """Return the URL of an open PR from branch_name, if one exists."""
+class ExistingPullRequest(NamedTuple):
+    url: str
+    state: str  # "open", "merged" or "closed" (closed without merging)
+
+
+def find_pull_request(project: ProjectConfig, branch_name: str, token: str) -> Optional[ExistingPullRequest]:
+    """
+    Return the PR Stitch already opened from branch_name, in ANY state, or None.
+
+    Stitch never reopens a fix for a fingerprint it has already proposed: an open PR is awaiting
+    review, a merged one is waiting to be deployed, and one closed without merging means a person
+    rejected the fix. Matching is by head branch only (it embeds the fingerprint), so it doesn't
+    depend on which base branch the commit resolves to.
+    """
     gh = Github(auth=Auth.Token(token))
     repo = gh.get_repo(_repo_full_name(project.repo_url))
     owner = repo.owner.login
-    for pr in repo.get_pulls(state="open", head=f"{owner}:{branch_name}", base=base_branch or project.default_branch):
-        return pr.html_url
+    for pr in repo.get_pulls(state="all", head=f"{owner}:{branch_name}"):
+        state = "open" if pr.state == "open" else ("merged" if pr.merged else "closed")
+        return ExistingPullRequest(url=pr.html_url, state=state)
     return None

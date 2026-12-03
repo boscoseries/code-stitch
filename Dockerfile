@@ -9,16 +9,30 @@ ENV PYTHONUNBUFFERED=1 \
     POETRY_VIRTUALENVS_CREATE=false \
     POETRY_NO_INTERACTION=1
 
-# git is required for git_ops.py (GitPython shells out to the system git binary).
-# curl is no longer needed — poetry comes from pip below.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends \
+        git build-essential python3-dev pkg-config \
+        libpq-dev libcairo2-dev libpango1.0-dev libffi-dev libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # pip install is much faster than the poetry installer script (no download + venv bootstrap),
 # and the pip cache is reused across builds.
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install poetry==1.8.3
+
+# claude-agent-sdk's wheel is ~165 MB (it bundles the Claude Code binary), which is painful on a slow
+# link and restarts from zero whenever a build is interrupted. If scripts/fetch_wheels.sh has put the
+# wheel in wheels/, install it from there (bind mount: nothing is copied into the image). With no
+# local wheel this is a no-op and poetry fetches it from PyPI as before. Poetry then sees the exact
+# locked version already installed and skips it. The direct_url.json that pip writes for a local-file
+# install is deleted: Poetry reads it as "installed from a different source" and would re-download
+# the wheel from PyPI anyway.
+RUN --mount=type=bind,source=wheels,target=/wheels \
+    if ls /wheels/claude_agent_sdk-*.whl >/dev/null 2>&1; then \
+        pip install --no-deps --no-index /wheels/claude_agent_sdk-*.whl \
+        && rm -f /usr/local/lib/python3.12/site-packages/claude_agent_sdk-*.dist-info/direct_url.json \
+        || echo "local wheel not usable on this platform; poetry will fetch it from PyPI"; \
+    fi
 
 # Dependency layer: only re-runs when pyproject.toml / poetry.lock change.
 COPY pyproject.toml poetry.lock* ./

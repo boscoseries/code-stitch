@@ -8,6 +8,9 @@ class ProjectConfig(BaseModel):
     service_name: str
     repo_url: str
     default_branch: str = "main"
+    # Errors may come from code running off these branches. Stitch accepts the report, but opens
+    # the PR against the default branch instead (the fix is ported onto it).
+    production_branches: list[str] = ["master", "main"]
     setup_commands: list[list[str]] = []
     test_command: list[str]
     github_installation_id_env: str
@@ -26,6 +29,24 @@ PROJECT_REGISTRY: dict[str, ProjectConfig] = {
         test_command=["poetry", "run", "pytest"],
         github_installation_id_env="AXON_API_GITHUB_INSTALLATION_ID",
     ),
+    # Django app: pip requirements; pytest runs from app/ (pytest.ini and conftest.py live there).
+    # The repo's own test setup needs three workarounds, found by running it for real:
+    #   -p no:pythonpath          pytest-pythonpath 0.7.3 crashes on pytest 9 ("unknown type pathlist")
+    #   --ignore=exit/tests.py    fails to import (model app_label error) whatever the fix is
+    #   -m "not django_db"        DB-backed tests need a live Postgres that isn't provisioned here
+    # So tests that touch the database are skipped. A Postgres service for the worker would lift that.
+    "staffingandco-api": ProjectConfig(
+        service_name="staffingandco-api",
+        repo_url="https://github.com/zonetechpark/staffingandco-api.git",
+        default_branch="develop",
+        setup_commands=[["pip", "install", "--no-input", "-r", "app/requirements/dev.txt"]],
+        test_command=[
+            "sh",
+            "-c",
+            'cd app && python -m pytest -p no:pythonpath --ignore=exit/tests.py -m "not django_db"',
+        ],
+        github_installation_id_env="STAFFINGANDCO_GITHUB_INSTALLATION_ID",
+    ),
 }
 
 
@@ -42,7 +63,19 @@ DISALLOWED_PATH_NAMES = (
     "docker-compose.prod.yml",
     "pyproject.toml",
     "poetry.lock",
+    "conftest.py",  # shared test fixtures: a fix must not rewire how tests run
 )
+
+
+def is_test_path(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    parts = path.split("/")[:-1]
+    return (
+        any(p in ("tests", "test") for p in parts)
+        or name.startswith("test_")
+        or name.endswith(("_test.py", "_tests.py"))
+        or name in ("tests.py", "test.py")
+    )
 
 
 def get_project(service_name: str) -> Optional[ProjectConfig]:

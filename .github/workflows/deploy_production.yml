@@ -1,0 +1,42 @@
+name: Deploy Production
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          port: ${{ secrets.PORT }}
+          key: ${{ secrets.SSH_KEY }}
+          script_stop: true
+          script: |
+            set -e
+            cd "${{ secrets.APP_PATH }}"
+
+            # Secrets that are never in git must already be on the server.
+            test -f .env || { echo ".env is missing in $(pwd)"; exit 1; }
+            grep -Eq '^FLOWER_BASIC_AUTH=.+' .env || { echo "FLOWER_BASIC_AUTH is not set in .env (required in production)"; exit 1; }
+            ls ./*.pem >/dev/null 2>&1 || { echo "GitHub App private key (.pem) is missing in $(pwd)"; exit 1; }
+
+            git checkout master
+            git pull --ff-only origin master
+
+            docker compose -f docker-compose.prod.yml up -d --build
+            exit 1

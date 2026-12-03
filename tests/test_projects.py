@@ -25,3 +25,12 @@ def test_disallowed_filename_rejected():
 
 def test_disallowed_root_filename_rejected():
     assert touches_disallowed_path(["pyproject.toml"]) == "pyproject.toml"
+
+
+def test_is_test_path():
+    from app.projects import is_test_path
+
+    for p in ("tests/test_a.py", "app/user/tests/test_http.py", "api/test_x.py", "x/foo_test.py", "app/tests.py"):
+        assert is_test_path(p), p
+    for p in ("api/services/embedder.py", "app/contest.py", "api/latest.py"):
+        assert not is_test_path(p), p

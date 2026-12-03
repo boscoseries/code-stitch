@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -8,7 +9,7 @@ from claude_agent_sdk import ClaudeAgentOptions, query
 from pydantic import BaseModel
 
 from app.blame import BlameCandidate
-from app.projects import touches_disallowed_path
+from app.projects import is_test_path, touches_disallowed_path
 from app.schema import ErrorReport
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,8 @@ class FixResult(BaseModel):
     summary: str
     changed_paths: list[str] = []
     rejected_reason: Optional[str] = None
+    test_paths: list[str] = []  # new regression tests the agent added
+    no_test_reason: Optional[str] = None  # why no regression test was added, if none
 
 
 def _build_prompt(report: ErrorReport, blame_candidates: list[BlameCandidate]) -> str:
@@ -41,7 +44,9 @@ Likely regression-introducing commit(s), from git blame on the failing frames:
 Rules:
 - Fix only the application code responsible for this bug. Do not touch migrations, CI config, Dockerfiles, dependency files, or settings/config files.
 - Keep the change as small and targeted as possible.
-- Do not add tests unless a test is the most direct way to demonstrate the fix; do not refactor unrelated code.
+- Do not refactor unrelated code.
+- Add a regression test for this bug: a NEW test (in a new test file, or a new function in a new file next to the existing tests, following the project's existing test conventions) that fails on the original code and passes with your fix. Do not modify existing tests, conftest.py or shared fixtures, and do not weaken any assertion. The test must run offline with no external services.
+- If a meaningful regression test is genuinely impractical (it needs external services, real data, or infrastructure the tests don't have), do not invent a weak one. Instead end your final message with one line: `NO_REGRESSION_TEST: <one-sentence reason>`.
 """
 
 
@@ -80,6 +85,10 @@ async def _run_query(prompt: str, repo_path: Path) -> str:
     return "\n".join(unique_parts[-3:])
 
 
+def _strip_marker(summary: str) -> str:
+    return re.sub(r"\n?NO_REGRESSION_TEST:.*", "", summary or "").strip()
+
+
 def _uncommitted_changed_paths(repo: git.Repo) -> list[str]:
     diffed = [p for p in repo.git.diff("--name-only", "HEAD").splitlines() if p]
     return sorted(set(diffed) | set(repo.untracked_files))
@@ -107,4 +116,27 @@ def run_fix_agent(
             rejected_reason=f"Fix touched disallowed path: {offending}",
         )
 
-    return FixResult(patched=True, summary=summary or "Fix applied.", changed_paths=changed_paths)
+    # New tests are expected; rewriting an existing test is how a "fix" could cheat the gate.
+    tracked_changes = {p for p in repo.git.diff("--name-only", "HEAD").splitlines() if p}
+    edited_tests = sorted(p for p in tracked_changes if is_test_path(p))
+    if edited_tests:
+        return FixResult(
+            patched=False,
+            summary=summary,
+            changed_paths=changed_paths,
+            rejected_reason=f"Fix modified an existing test file: {edited_tests[0]}",
+        )
+
+    test_paths = [p for p in changed_paths if is_test_path(p)]
+    no_test_reason = None
+    if not test_paths:
+        match = re.search(r"NO_REGRESSION_TEST:\s*(.+)", summary or "")
+        no_test_reason = match.group(1).strip() if match else "The agent did not add a regression test."
+
+    return FixResult(
+        patched=True,
+        summary=_strip_marker(summary) or "Fix applied.",
+        changed_paths=changed_paths,
+        test_paths=test_paths,
+        no_test_reason=no_test_reason,
+    )

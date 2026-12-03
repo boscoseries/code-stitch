@@ -28,12 +28,44 @@ Stitch runs as three containers from one image: `redis`, `ingest` (FastAPI, port
 3. **Start.** `docker compose up -d --build`. `REDIS_URL` is overridden to the compose `redis` service for both app containers. After editing `.env`, use `docker compose up -d` (not `restart`) so containers pick up the change.
 4. **Check.** `curl localhost:8090/health`, then send a signed test report: `python scripts/send_test_report.py --sha <commit> --url http://localhost:8090/ingest`.
 
+### CI/CD (GitHub Actions)
+
+| Workflow | Trigger | Deploys to |
+|---|---|---|
+| [tests.yml](.github/workflows/tests.yml) | every pull request, and before each deploy | (runs pytest only) |
+| [deploy_development.yml](.github/workflows/deploy_development.yml) | push to `develop` | the `development` environment |
+| [deploy_production.yml](.github/workflows/deploy_production.yml) | push to `master` | the `production` environment |
+
+Each deploy runs the tests first, then SSHes to the server, resets the checkout to the branch tip, runs `docker compose up -d --build`, and waits for `/health` to answer. Both can also be started by hand (Actions, Run workflow).
+
+**One-time setup per environment** (repo Settings, Environments, create `development` and `production`). Add these secrets to each:
+
+| Secret | Value |
+|---|---|
+| `HOST` | the server's address |
+| `USERNAME` | the SSH user |
+| `PORT` | SSH port (usually `22`) |
+| `SSH_KEY` | a private key whose public half is in that user's `authorized_keys` (use a dedicated deploy key) |
+| `APP_PATH` | absolute path of the Stitch checkout on the server |
+
+For `production`, also turn on **Required reviewers** so a push to `master` waits for an approval before it deploys.
+
+**Production** uses its own file, [docker-compose.prod.yml](docker-compose.prod.yml), instead of the dev one (`docker compose -f docker-compose.prod.yml ...`, including for `exec`, `logs` and `ps` on the server). Compared with dev it adds: Redis persistence on a volume, health checks for Redis, ingest and the worker, a 10-minute grace period so a restart lets in-flight fixes finish, capped log files, and a mandatory `FLOWER_BASIC_AUTH`. It is a full copy of the services, so keep it in step with `docker-compose.yml` when you change them.
+
+**One-time setup on each server:**
+1. Install Docker (with the compose plugin) and git, and `git clone` this repo to `APP_PATH`. The clone needs read access (a deploy key on GitHub).
+2. Create `.env` there from `.env.example` (production must also set `FLOWER_BASIC_AUTH=user:password`). It is never in git, so the deploy cannot create it. Use a different `INGEST_SECRET` per environment.
+3. Put the GitHub App private key next to `docker-compose.yml`, under the filename `docker-compose.yml` mounts. Never commit it.
+4. Run the first deploy, then pre-warm each project (see below).
+
+The deploy fails early with a clear message if `.env` or the key is missing, and prints the container logs if `/health` doesn't come up.
+
 ### Pre-warm project environments
 
 The worker runs each project's setup and tests in a persistent virtualenv stored on the `stitch-cache` volume. The first run for a project downloads all its dependencies, which can take many minutes on a slow link. Build the environment ahead of time:
 
 ```
-docker compose exec celery-worker python -m scripts.prewarm            # every registered project
+docker compose exec celery-worker python -m scripts.prewarm            # every registered project (on a production server add: -f docker-compose.prod.yml)
 docker compose exec celery-worker python -m scripts.prewarm axon-api   # just one
 ```
 

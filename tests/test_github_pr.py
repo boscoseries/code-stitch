@@ -91,16 +91,20 @@ def test_open_pull_request_honours_explicit_base(monkeypatch):
     assert repo.created["base"] == "stitch-test"
 
 
-def test_find_open_pull_request_returns_url_and_scopes_query(monkeypatch):
-    pr = type("PR", (), {"html_url": "https://github.com/acme/widget/pull/9"})()
-    repo = _FakeRepo(pulls=[pr])
-    _patch_github(monkeypatch, repo)
-    assert github_pr.find_open_pull_request(_project(), "fix/abc", "tok", "stitch-test").endswith("/pull/9")
-    assert repo.pull_query == {"state": "open", "head": "acme:fix/abc", "base": "stitch-test"}
+def _pr(state, merged=False, n=9):
+    return type("PR", (), {"html_url": f"https://github.com/acme/widget/pull/{n}", "state": state, "merged": merged})()
 
 
-def test_find_open_pull_request_none_and_default_base(monkeypatch):
-    repo = _FakeRepo()
-    _patch_github(monkeypatch, repo)
-    assert github_pr.find_open_pull_request(_project(), "fix/abc", "tok") is None
-    assert repo.pull_query["base"] == "develop"
+def test_find_pull_request_reports_open_merged_and_closed(monkeypatch):
+    for pr, expected in ((_pr("open"), "open"), (_pr("closed", merged=True), "merged"), (_pr("closed"), "closed")):
+        repo = _FakeRepo(pulls=[pr])
+        _patch_github(monkeypatch, repo)
+        found = github_pr.find_pull_request(_project(), "fix/abc", "tok")
+        assert found.state == expected and found.url.endswith("/pull/9")
+        # any state, matched by head branch only (independent of the base branch)
+        assert repo.pull_query == {"state": "all", "head": "acme:fix/abc"}
+
+
+def test_find_pull_request_none_when_branch_never_had_a_pr(monkeypatch):
+    _patch_github(monkeypatch, _FakeRepo())
+    assert github_pr.find_pull_request(_project(), "fix/abc", "tok") is None
