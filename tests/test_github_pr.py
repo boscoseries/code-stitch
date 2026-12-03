@@ -32,6 +32,8 @@ def test_get_installation_token_requires_installation_id(monkeypatch):
 
 def test_get_installation_token_uses_app_auth(monkeypatch):
     monkeypatch.setenv("TEST_INSTALL_ID", "42")
+    # Don't depend on the developer's .env: CI has none, so the app id would be empty.
+    monkeypatch.setattr(github_pr.settings, "github_app_id", "12345")
     monkeypatch.setattr(github_pr.settings.__class__, "github_app_private_key", lambda self: "PEM", raising=False)
     seen = {}
 
