@@ -34,4 +34,16 @@ jobs:
             git checkout develop
             git pull --ff-only origin develop
             docker compose up -d --build
+
+            # Fail the deploy if ingest never comes up healthy.
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost:8090/health >/dev/null; then
+                echo "stitch is healthy"
+                docker compose ps
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "stitch did not become healthy"
+            docker compose logs --tail 80 ingest celery-worker
             exit 1
