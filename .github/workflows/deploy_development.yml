@@ -28,7 +28,7 @@ jobs:
           script_stop: true
           script: |
             set -e
-            cd home/dev-servers/stitch
+            cd /home/dev-servers/stitch
             eval "$(ssh-agent -s)"
             ssh-add ~/.ssh/id_ed25519_stitch
             git checkout develop
