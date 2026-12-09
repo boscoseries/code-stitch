@@ -10,6 +10,8 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+SMTP_TIMEOUT_SECONDS = 20
+
 _redis_client = None
 
 
@@ -20,26 +22,49 @@ def _get_client():
     return _redis_client
 
 
-def _already_notified(fingerprint: str, client=None) -> bool:
-    client = client or _get_client()
-    key = f"stitch:notified:{fingerprint}"
-    claimed = client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
-    return not claimed
+def _pr_key(fingerprint: str) -> str:
+    return f"stitch:notified:{fingerprint}"
 
 
-def _already_notified_failure(fingerprint: str, client=None, run_id: Optional[str] = None) -> bool:
-    client = client or _get_client()
+def _failure_key(fingerprint: str, run_id: Optional[str] = None) -> str:
     # Keyed per run when the run is known: a later run for the same fingerprint may fail for a
     # different reason, and that reason must still reach the admins. Without a run id it is once
     # per fingerprint per dedupe window.
-    key = f"stitch:notified-failure:{fingerprint}" + (f":{run_id}" if run_id else "")
-    return not client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
+    return f"stitch:notified-failure:{fingerprint}" + (f":{run_id}" if run_id else "")
+
+
+def _duplicate_key(fingerprint: str) -> str:
+    return f"stitch:notified-duplicate:{fingerprint}"
+
+
+def _claim(key: str, client=None) -> bool:
+    """Atomically claim `key` for the dedupe window; False means someone already did."""
+    client = client or _get_client()
+    return bool(client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds))
+
+
+def _release(key: str, client=None) -> None:
+    """
+    Give the claim back. A notice is claimed before it is sent, so when nothing could be delivered
+    (SMTP down or not configured yet) the claim must not stay: it would otherwise silence every
+    later attempt for the whole dedupe window, with nothing in the logs.
+    """
+    try:
+        (client or _get_client()).delete(key)
+    except Exception as e:
+        logger.warning(f"[stitch] could not release notification claim {key}: {e}")
+
+
+def _already_notified(fingerprint: str, client=None) -> bool:
+    return not _claim(_pr_key(fingerprint), client)
+
+
+def _already_notified_failure(fingerprint: str, client=None, run_id: Optional[str] = None) -> bool:
+    return not _claim(_failure_key(fingerprint, run_id), client)
 
 
 def _already_notified_duplicate(fingerprint: str, client=None) -> bool:
-    client = client or _get_client()
-    key = f"stitch:notified-duplicate:{fingerprint}"
-    return not client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
+    return not _claim(_duplicate_key(fingerprint), client)
 
 
 _DUPLICATE_STATE_NOTE = {
@@ -57,23 +82,36 @@ def notify_duplicate(fingerprint: str, service_name: str, pr_url: str, state: st
     if _already_notified_duplicate(fingerprint, client=client):
         return
 
-    _dispatch(
+    delivered = _dispatch(
         f"[Stitch] {service_name} error still occurring ({state} PR)",
         f"{service_name} is still reporting an error Stitch already has a PR for.\n"
         f"PR ({state}): {pr_url}\n{_DUPLICATE_STATE_NOTE.get(state, '')}\n"
         f"Fingerprint: {fingerprint}",
     )
+    if delivered is False:
+        _release(_duplicate_key(fingerprint), client)
 
 
-def _dispatch(subject: str, message: str) -> None:
+def _dispatch(subject: str, message: str) -> bool:
+    """Send via every configured channel. True if at least one delivered it."""
+    delivered = False
+
     if settings.slack_webhook_url:
         try:
             httpx.post(settings.slack_webhook_url, json={"text": message}, timeout=10)
+            delivered = True
         except Exception as e:
             logger.warning(f"[stitch] failed to post Slack notification: {e}")
 
     if settings.smtp_host and settings.admin_emails:
-        _send_email(subject, message)
+        if _send_email(subject, message) is not False:
+            delivered = True
+    else:
+        # Say so for every kind of notification: otherwise a PR can open and nobody is told, with
+        # nothing in the logs to explain why.
+        logger.warning(f"[stitch] SMTP_HOST/ADMIN_EMAILS not set, so this was NOT emailed: {subject}")
+
+    return delivered
 
 
 def notify_pr_opened(
@@ -84,17 +122,19 @@ def notify_pr_opened(
         return
 
     if draft:
-        _dispatch(
+        delivered = _dispatch(
             f"[Stitch] Draft fix PR opened for {service_name}",
             f"Stitch opened a DRAFT fix PR for {service_name}: the existing tests pass, but the regression "
             f"test(s) it added are failing and need a person to fix them before merging.\n{summary}\n{pr_url}",
         )
-        return
+    else:
+        delivered = _dispatch(
+            f"[Stitch] Fix PR opened for {service_name}",
+            f"Stitch opened a fix PR for {service_name}\n{summary}\n{pr_url}",
+        )
 
-    _dispatch(
-        f"[Stitch] Fix PR opened for {service_name}",
-        f"Stitch opened a fix PR for {service_name}\n{summary}\n{pr_url}",
-    )
+    if delivered is False:
+        _release(_pr_key(fingerprint), client)
 
 
 def notify_failure(
@@ -109,22 +149,20 @@ def notify_failure(
     if _already_notified_failure(fingerprint, client=client, run_id=run_id):
         return
 
-    subject = f"[Stitch] No fix PR for {service_name}"
-    if not (settings.smtp_host and settings.admin_emails):
-        # The reason would otherwise be lost without a trace if Slack isn't configured either.
-        logger.warning(f"[stitch] SMTP_HOST/ADMIN_EMAILS not set, so this was NOT emailed: {subject}: {reason[:300]}")
-
-    _dispatch(
-        subject,
+    delivered = _dispatch(
+        f"[Stitch] No fix PR for {service_name}",
         f"Stitch could not produce a fix PR for {service_name}\n"
         f"Fingerprint: {fingerprint}\nReason: {reason}",
     )
+    if delivered is False:
+        _release(_failure_key(fingerprint, run_id), client)
 
 
-def _send_email(subject: str, body: str) -> None:
+def _send_email(subject: str, body: str) -> bool:
+    """True if the mail server accepted the message."""
     recipients = [e.strip() for e in settings.admin_emails.split(",") if e.strip()]
     if not recipients:
-        return
+        return False
 
     msg = MIMEText(body)
     msg["Subject"] = subject
@@ -132,11 +170,19 @@ def _send_email(subject: str, body: str) -> None:
     msg["To"] = ", ".join(recipients)
 
     try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as server:
+        # A timeout matters: hosts that block outbound mail ports otherwise leave the worker
+        # hanging on the connect, after the PR has already been opened.
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
             server.login(settings.smtp_user, settings.smtp_password)
             server.sendmail(settings.smtp_from, recipients, msg.as_string())
+        logger.info(f"[stitch] emailed {len(recipients)} recipient(s): {subject}")
+        return True
     except Exception as e:
-        logger.warning(f"[stitch] failed to send notification email: {e}")
+        logger.warning(
+            f"[stitch] failed to send notification email via {settings.smtp_host}:{settings.smtp_port} "
+            f"({type(e).__name__}: {e}): {subject}"
+        )
+        return False
