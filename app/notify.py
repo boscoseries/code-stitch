@@ -1,5 +1,6 @@
 import logging
 import smtplib
+from typing import Optional
 from email.mime.text import MIMEText
 
 import httpx
@@ -26,9 +27,12 @@ def _already_notified(fingerprint: str, client=None) -> bool:
     return not claimed
 
 
-def _already_notified_failure(fingerprint: str, client=None) -> bool:
+def _already_notified_failure(fingerprint: str, client=None, run_id: Optional[str] = None) -> bool:
     client = client or _get_client()
-    key = f"stitch:notified-failure:{fingerprint}"
+    # Keyed per run when the run is known: a later run for the same fingerprint may fail for a
+    # different reason, and that reason must still reach the admins. Without a run id it is once
+    # per fingerprint per dedupe window.
+    key = f"stitch:notified-failure:{fingerprint}" + (f":{run_id}" if run_id else "")
     return not client.set(key, "1", nx=True, ex=settings.notify_dedupe_ttl_seconds)
 
 
@@ -72,9 +76,19 @@ def _dispatch(subject: str, message: str) -> None:
         _send_email(subject, message)
 
 
-def notify_pr_opened(fingerprint: str, service_name: str, pr_url: str, summary: str, client=None) -> None:
+def notify_pr_opened(
+    fingerprint: str, service_name: str, pr_url: str, summary: str, client=None, draft: bool = False
+) -> None:
     """Idempotent per fingerprint — safe to call again on task retries."""
     if _already_notified(fingerprint, client=client):
+        return
+
+    if draft:
+        _dispatch(
+            f"[Stitch] Draft fix PR opened for {service_name}",
+            f"Stitch opened a DRAFT fix PR for {service_name}: the existing tests pass, but the regression "
+            f"test(s) it added are failing and need a person to fix them before merging.\n{summary}\n{pr_url}",
+        )
         return
 
     _dispatch(
@@ -83,13 +97,25 @@ def notify_pr_opened(fingerprint: str, service_name: str, pr_url: str, summary: 
     )
 
 
-def notify_failure(fingerprint: str, service_name: str, reason: str, client=None) -> None:
-    """Tell admins Stitch could not produce a PR. Idempotent per fingerprint."""
-    if _already_notified_failure(fingerprint, client=client):
+def notify_failure(
+    fingerprint: str, service_name: str, reason: str, client=None, run_id: Optional[str] = None
+) -> None:
+    """
+    Email the admins why no PR could be opened.
+
+    Call this only once the outcome is final: never while a retry is still pending. Idempotent per
+    run (`run_id`, the Celery task id, which a retry keeps), so the same run is never reported twice.
+    """
+    if _already_notified_failure(fingerprint, client=client, run_id=run_id):
         return
 
+    subject = f"[Stitch] No fix PR for {service_name}"
+    if not (settings.smtp_host and settings.admin_emails):
+        # The reason would otherwise be lost without a trace if Slack isn't configured either.
+        logger.warning(f"[stitch] SMTP_HOST/ADMIN_EMAILS not set, so this was NOT emailed: {subject}: {reason[:300]}")
+
     _dispatch(
-        f"[Stitch] No fix PR for {service_name}",
+        subject,
         f"Stitch could not produce a fix PR for {service_name}\n"
         f"Fingerprint: {fingerprint}\nReason: {reason}",
     )

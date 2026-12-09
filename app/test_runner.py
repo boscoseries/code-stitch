@@ -1,5 +1,6 @@
 import fcntl
 import os
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -18,6 +19,16 @@ TEST_TIMEOUT_SECONDS = 600
 class TestResult(BaseModel):
     passed: bool
     output: str
+
+
+# pytest's closing summary: `FAILED path/to/test_x.py::test_name - ...` or `ERROR path/to/test_x.py - ...`
+# (a collection error). Requiring `.py` skips log lines such as `ERROR    django.request:...`.
+_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+?\.py)(?=::|\s|$)", re.MULTILINE)
+
+
+def failed_test_files(output: str) -> set[str]:
+    """Test files named on pytest's FAILED/ERROR summary lines, as pytest printed them."""
+    return set(_FAILED_LINE.findall(output))
 
 
 def _cap(text: str) -> str:
@@ -58,6 +69,10 @@ def _env(venv_dir: Path) -> dict:
     # Wheels downloaded for a project survive across runs (and across container restarts
     # when this is on a volume).
     env["POETRY_CACHE_DIR"] = settings.poetry_cache_dir
+    # Keep test artefacts out of the checkout. A project's `--cov` writes `.coverage` into the cwd,
+    # which would otherwise look like an agent change and be committed into the PR.
+    env["COVERAGE_FILE"] = str(venv_dir / ".coverage")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 

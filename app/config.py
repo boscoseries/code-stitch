@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     venv_root: str = "/var/cache/stitch/venvs"
     poetry_cache_dir: str = "/var/cache/stitch/poetry"
     claim_ttl_seconds: int = 1800
+    # When the agent's fix fails the test run, it is shown the output and may repair its own work
+    # (usually a broken new regression test) this many times before Stitch gives up on the run.
+    max_repair_attempts: int = 2
+    # Diffs of fixes that did not pass are kept here (on the cache volume): the checkout is
+    # deleted when the task ends, so without this the generated fix is lost.
+    failed_fix_dir: str = "/var/cache/stitch/failed-fixes"
+    failure_diff_chars: int = 3000  # how much of that diff goes into the failure notification
     notify_dedupe_ttl_seconds: int = 86400
 
     slack_webhook_url: str = ""

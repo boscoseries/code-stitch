@@ -13,10 +13,14 @@ def _repo_full_name(repo_url: str) -> str:
     return path.removesuffix(".git")
 
 
+class ConfigurationError(RuntimeError):
+    """Stitch is misconfigured for this project. Retrying cannot fix it."""
+
+
 def get_installation_token(project: ProjectConfig) -> str:
     installation_id = project.github_installation_id()
     if installation_id is None:
-        raise RuntimeError(
+        raise ConfigurationError(
             f"No GitHub App installation id configured for {project.service_name} "
             f"(expected env var {project.github_installation_id_env})"
         )
@@ -32,11 +36,20 @@ def authenticated_push_url(repo_url: str, token: str) -> str:
 
 
 def open_pull_request(
-    project: ProjectConfig, branch_name: str, title: str, body: str, token: str, base_branch: str | None = None
+    project: ProjectConfig,
+    branch_name: str,
+    title: str,
+    body: str,
+    token: str,
+    base_branch: str | None = None,
+    draft: bool = False,
 ) -> str:
     gh = Github(auth=Auth.Token(token))
     repo = gh.get_repo(_repo_full_name(project.repo_url))
-    pr = repo.create_pull(title=title, body=body, head=branch_name, base=base_branch or project.default_branch)
+    extra = {"draft": True} if draft else {}  # a normal PR is requested exactly as before
+    pr = repo.create_pull(
+        title=title, body=body, head=branch_name, base=base_branch or project.default_branch, **extra
+    )
     return pr.html_url
 
 

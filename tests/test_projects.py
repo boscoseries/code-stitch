@@ -34,3 +34,12 @@ def test_is_test_path():
         assert is_test_path(p), p
     for p in ("api/services/embedder.py", "app/contest.py", "api/latest.py"):
         assert not is_test_path(p), p
+
+
+def test_staffingandco_agent_hints_cover_the_view_testing_pitfall():
+    hints = get_project("staffingandco-api").agent_hints
+    assert "APIClient" in hints and "as_view" in hints and "django_db" in hints
+
+
+def test_projects_without_hints_default_to_empty():
+    assert get_project("axon-api").agent_hints == ""

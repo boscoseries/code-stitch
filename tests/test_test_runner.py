@@ -90,3 +90,25 @@ def test_prewarm_runs_setup_only_and_reports_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr(test_runner.subprocess, "run", lambda cmd, **k: _Fail())
     assert not test_runner.prewarm_venv(tmp_path, [["poetry", "install"]], venv_key="svc").passed
+
+
+def test_failed_test_files_reads_pytest_summary_lines():
+    output = (
+        "FAILED user/tests/test_new.py::test_a - AssertionError: 401 != 400\n"
+        "FAILED user/tests/test_new.py::test_b - assert 0 == 1\n"
+        "ERROR leave/tests/test_collect.py - ImportError: cannot import name 'x'\n"
+        "ERROR    django.request:log.py:241 Internal Server Error: /user/\n"  # captured log, not a test
+        "ERROR: file or directory not found: nope\n"
+        "=== 3 failed, 12 passed in 2.1s ===\n"
+    )
+    assert test_runner.failed_test_files(output) == {"user/tests/test_new.py", "leave/tests/test_collect.py"}
+
+
+def test_failed_test_files_is_empty_when_nothing_failed():
+    assert test_runner.failed_test_files("=== 15 passed in 2.1s ===\n") == set()
+
+
+def test_test_artefacts_are_kept_out_of_the_checkout(tmp_path):
+    env = test_runner._env(tmp_path / "venv")
+    assert env["COVERAGE_FILE"] == str(tmp_path / "venv" / ".coverage")
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"

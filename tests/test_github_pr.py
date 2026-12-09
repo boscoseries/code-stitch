@@ -110,3 +110,35 @@ def test_find_pull_request_reports_open_merged_and_closed(monkeypatch):
 def test_find_pull_request_none_when_branch_never_had_a_pr(monkeypatch):
     _patch_github(monkeypatch, _FakeRepo())
     assert github_pr.find_pull_request(_project(), "fix/abc", "tok") is None
+
+
+def test_open_pull_request_passes_the_draft_flag(monkeypatch):
+    created = {}
+
+    class FakeRepo:
+        def create_pull(self, **kwargs):
+            created.update(kwargs)
+            return type("PR", (), {"html_url": "http://pr/1"})()
+
+    class FakeGithub:
+        def __init__(self, auth):
+            pass
+
+        def get_repo(self, name):
+            return FakeRepo()
+
+    monkeypatch.setattr(github_pr, "Github", FakeGithub)
+
+    url = github_pr.open_pull_request(_project(), "fix/abc", "t", "b", "tok", base_branch="develop", draft=True)
+    assert url == "http://pr/1" and created["draft"] is True and created["base"] == "develop"
+
+    created.clear()
+    github_pr.open_pull_request(_project(), "fix/abc", "t", "b", "tok")
+    assert "draft" not in created
+
+
+def test_missing_installation_id_is_a_configuration_error(monkeypatch):
+    monkeypatch.delenv("TEST_INSTALL_ID", raising=False)
+    with pytest.raises(github_pr.ConfigurationError):
+        github_pr.get_installation_token(_project())
+    assert issubclass(github_pr.ConfigurationError, RuntimeError)

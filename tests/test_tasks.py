@@ -27,6 +27,9 @@ def env(monkeypatch, tmp_path):
     redis_client = fakeredis.FakeRedis()
     monkeypatch.setattr(tasks, "_get_client", lambda: redis_client)
     monkeypatch.setattr(tasks.settings, "workdir_root", str(tmp_path))
+    # Tests of the repair loop switch it on explicitly; the older ones expect a failure to end the run.
+    monkeypatch.setattr(tasks.settings, "max_repair_attempts", 0)
+    monkeypatch.setattr(tasks.settings, "failed_fix_dir", str(tmp_path / "failed-fixes"))
 
     failures = []
     monkeypatch.setattr(tasks.notify, "notify_failure", lambda fp, svc, reason, **k: failures.append(reason))
@@ -181,3 +184,244 @@ def test_ported_fix_failing_tests_on_develop_opens_no_pr(env, monkeypatch):
 
     assert seen.opened == []
     assert len(env.failures) == 1 and "once ported" in env.failures[0]
+
+
+# --- repair loop, draft PRs and kept diffs --------------------------------------------------
+
+NEW_TEST = "app/user/tests/test_new.py"
+FAIL_NEW = "FAILED user/tests/test_new.py::test_x - AssertionError\n"
+FAIL_OLD = "FAILED user/tests/test_old.py::test_y - AssertionError\n"
+
+
+def _patched(**kw):
+    return FixResult(patched=True, summary="s", changed_paths=[NEW_TEST], test_paths=[NEW_TEST], **kw)
+
+
+def _drive(env, monkeypatch, test_outputs, repair=None, diffs=None, max_repairs=2):
+    """Run the pipeline up to the PR step with scripted test runs; record what happened."""
+    seen = SimpleNamespace(opened=[], repairs=[], notified=[], runs=0, agent_args=None)
+    monkeypatch.setattr(tasks.settings, "max_repair_attempts", max_repairs)
+    monkeypatch.setattr(tasks.git_ops, "commit_all", lambda *a: True)
+    monkeypatch.setattr(tasks.git_ops, "push", lambda *a: None)
+    monkeypatch.setattr(tasks.github_pr, "authenticated_push_url", lambda *a: "url")
+
+    def fix(*a):
+        seen.agent_args = a
+        return _patched()
+
+    monkeypatch.setattr(tasks, "run_fix_agent", fix)
+
+    def fake_repair(repo, workdir, report, previous, output, hints=""):
+        seen.repairs.append(output)
+        return repair(previous, output) if repair else _patched()
+
+    monkeypatch.setattr(tasks, "run_repair_agent", fake_repair)
+
+    def fake_tests(*a, **k):
+        out = test_outputs[min(seen.runs, len(test_outputs) - 1)]
+        seen.runs += 1
+        return TestResult(passed=out is None, output=out or "")
+
+    monkeypatch.setattr(tasks, "run_tests", fake_tests)
+
+    # The diff changes after every repair unless a test says otherwise.
+    counter = iter(range(1000))
+    monkeypatch.setattr(tasks.git_ops, "uncommitted_diff", (lambda repo: diffs) if diffs is not None else (lambda repo: f"diff-{next(counter)}"))
+    monkeypatch.setattr(
+        tasks.github_pr, "open_pull_request",
+        lambda *a, **k: seen.opened.append(SimpleNamespace(draft=k.get("draft"), body=k.get("body"))) or "http://pr",
+    )
+    monkeypatch.setattr(tasks.notify, "notify_pr_opened", lambda *a, **k: seen.notified.append(k.get("draft")))
+    return seen
+
+
+def test_agent_receives_the_project_hints(env, monkeypatch):
+    monkeypatch.setattr(tasks.get_project("axon-api"), "agent_hints", "USE APICLIENT")
+    seen = _drive(env, monkeypatch, [None])
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert seen.agent_args[4] == "USE APICLIENT"
+
+
+def test_repair_fixes_a_failing_new_test_and_opens_a_normal_pr(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_NEW, None])
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert seen.repairs == [FAIL_NEW]  # the agent was shown the failing output
+    assert seen.runs == 2
+    assert [o.draft for o in seen.opened] == [False]
+    assert seen.notified == [False]
+    assert env.failures == []
+
+
+def test_repairs_are_bounded(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_OLD], max_repairs=2)
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert len(seen.repairs) == 2 and seen.runs == 3  # first run + one re-run per repair
+    assert seen.opened == []
+
+
+def test_only_new_tests_failing_after_repairs_opens_a_draft_pr(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_NEW], max_repairs=1)
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert [o.draft for o in seen.opened] == [True]
+    assert "Opened as a draft" in seen.opened[0].body and FAIL_NEW.strip() in seen.opened[0].body
+    assert seen.notified == [True]
+    assert env.failures == []
+
+
+def test_a_failing_existing_test_never_opens_a_pr_and_keeps_the_diff(env, monkeypatch, tmp_path):
+    seen = _drive(env, monkeypatch, [FAIL_OLD], max_repairs=0, diffs="THE-GENERATED-FIX")
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert seen.opened == []
+    assert len(env.failures) == 1
+    assert "THE-GENERATED-FIX" in env.failures[0] and "Full diff saved" in env.failures[0]
+    saved = list((tmp_path / "failed-fixes").glob("axon-api-abcdef123456.diff"))
+    assert len(saved) == 1 and "THE-GENERATED-FIX" in saved[0].read_text() and "FAILED" in saved[0].read_text()
+
+
+def test_mixed_old_and_new_failures_are_not_drafted(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_NEW + FAIL_OLD], max_repairs=0)
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert seen.opened == [] and len(env.failures) == 1
+
+
+def test_repair_that_changes_nothing_stops_the_loop(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_OLD], diffs="same", max_repairs=3)
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert len(seen.repairs) == 1 and seen.runs == 1  # gave up after the first no-op repair
+    assert len(env.failures) == 1
+
+
+def test_rejected_repair_is_reported_and_stops(env, monkeypatch):
+    seen = _drive(
+        env, monkeypatch, [FAIL_NEW],
+        repair=lambda prev, out: FixResult(patched=False, summary="", rejected_reason="touched config.py"),
+    )
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert seen.opened == [] and seen.runs == 1
+    assert "No usable repair: touched config.py" in env.failures[0]
+
+
+def test_ported_fix_failing_only_new_tests_is_drafted(env, monkeypatch):
+    _repo_with_head(monkeypatch)
+    seen = _drive(env, monkeypatch, [None, FAIL_NEW])
+    monkeypatch.setattr(tasks.git_ops, "branches_containing", lambda *a: ["master"])
+    monkeypatch.setattr(tasks.git_ops, "port_commit", lambda *a: True)
+
+    tasks.process_error_report.run(_report_dict())
+
+    assert [o.draft for o in seen.opened] == [True]
+
+
+# --- failure emails: terminal failures only, whichever stage -----------------------------------
+
+
+def _capture_failures(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        tasks.notify, "notify_failure", lambda fp, svc, reason, **k: sent.append((fp, svc, reason, k.get("run_id")))
+    )
+    return sent
+
+
+def test_unregistered_service_is_emailed_not_silently_dropped(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+    report = {**_report_dict(), "service_name": "mystery-api"}
+
+    tasks.process_error_report.run(report)
+
+    assert len(sent) == 1
+    assert sent[0][1] == "mystery-api" and "No project is registered" in sent[0][2]
+
+
+def test_explicit_failure_paths_carry_the_run_id(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+    monkeypatch.setattr(tasks, "run_fix_agent", lambda *a: FixResult(patched=False, summary="", rejected_reason="nope"))
+
+    tasks.process_error_report.push_request(id="run-1")
+    try:
+        tasks.process_error_report.run(_report_dict())
+    finally:
+        tasks.process_error_report.pop_request()
+
+    assert [s[3] for s in sent] == ["run-1"] and "nope" in sent[0][2]
+
+
+def test_no_email_while_a_retry_is_still_possible(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+
+    def boom(*a):
+        raise RuntimeError("github hiccup")
+
+    monkeypatch.setattr(tasks, "run_fix_agent", boom)
+
+    with pytest.raises(Exception):
+        tasks.process_error_report.run(_report_dict())  # retries remain: this one will be retried
+
+    assert sent == []
+
+
+def test_email_is_sent_once_celery_gives_up_after_retries(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+    tasks.process_error_report.push_request(retries=2)
+    try:
+        tasks.process_error_report.on_failure(
+            RuntimeError("github down"), "run-9", (_report_dict(),), {}, "Traceback (most recent call last): ..."
+        )
+    finally:
+        tasks.process_error_report.pop_request()
+
+    fp, svc, reason, run_id = sent[0]
+    assert (fp, svc, run_id) == ("abcdef1234567890", "axon-api", "run-9")
+    assert "after 2 retries" in reason and "RuntimeError: github down" in reason and "Traceback" in reason
+
+
+def test_failure_that_was_never_retried_says_so(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+
+    tasks.process_error_report.on_failure(ValueError("bad"), "run-3", (_report_dict(),), {}, None)
+
+    assert "could not be retried" in sent[0][2]
+
+
+def test_malformed_report_is_emailed_even_without_a_fingerprint(env, monkeypatch):
+    sent = _capture_failures(monkeypatch)
+
+    with pytest.raises(Exception):
+        tasks.process_error_report.run({"fingerprint": "fp-only"})  # fails validation before anything else
+
+    tasks.process_error_report.on_failure(ValueError("invalid report"), "run-4", ({"fingerprint": "fp-only"},), {}, None)
+
+    assert sent[0][0] == "fp-only" and sent[0][1] == "unknown"
+
+
+def test_missing_configuration_is_not_retried(env, monkeypatch):
+    def not_configured(project):
+        raise tasks.github_pr.ConfigurationError("No GitHub App installation id configured")
+
+    monkeypatch.setattr(tasks.github_pr, "get_installation_token", not_configured)
+
+    def retried(*a, **k):
+        raise AssertionError("a configuration error must not be retried")
+
+    monkeypatch.setattr(tasks.process_error_report, "retry", retried)
+
+    with pytest.raises(tasks.github_pr.ConfigurationError):
+        tasks.process_error_report.run(_report_dict())
+
+    assert env.redis.get("stitch:processing:abcdef1234567890") is None  # claim released

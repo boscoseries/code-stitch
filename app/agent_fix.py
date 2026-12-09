@@ -24,7 +24,11 @@ class FixResult(BaseModel):
     no_test_reason: Optional[str] = None  # why no regression test was added, if none
 
 
-def _build_prompt(report: ErrorReport, blame_candidates: list[BlameCandidate]) -> str:
+def _hints_section(hints: str) -> str:
+    return f"\nProject notes (how this project's tests work):\n{hints.strip()}\n" if hints.strip() else ""
+
+
+def _build_prompt(report: ErrorReport, blame_candidates: list[BlameCandidate], hints: str = "") -> str:
     blame_section = "\n".join(
         f'- {c.frame.file}:{c.frame.line} (in {c.frame.func}) — last touched by {c.commit_sha[:10]} '
         f'"{c.summary}" ({c.author})'
@@ -47,7 +51,28 @@ Rules:
 - Do not refactor unrelated code.
 - Add a regression test for this bug: a NEW test (in a new test file, or a new function in a new file next to the existing tests, following the project's existing test conventions) that fails on the original code and passes with your fix. Do not modify existing tests, conftest.py or shared fixtures, and do not weaken any assertion. The test must run offline with no external services.
 - If a meaningful regression test is genuinely impractical (it needs external services, real data, or infrastructure the tests don't have), do not invent a weak one. Instead end your final message with one line: `NO_REGRESSION_TEST: <one-sentence reason>`.
-"""
+- You cannot run the tests yourself. The pipeline runs them after you finish and, if they fail, shows you the output so you can repair your work. Write the new test carefully so it works first time.
+{_hints_section(hints)}"""
+
+
+def _build_repair_prompt(report: ErrorReport, previous: "FixResult", test_output: str, hints: str = "") -> str:
+    return f"""You fixed a production error in this working tree, but the project's test run failed. Repair your work.
+
+Exception: {report.exception_type}: {report.exception_message}
+
+What you did: {previous.summary}
+Files you changed: {", ".join(previous.changed_paths) or "none"}
+Regression tests you added: {", ".join(previous.test_paths) or "none"}
+
+Test output (tail):
+{test_output[-6000:]}
+
+Rules:
+- First decide whether the failures come from the NEW tests you added or from your fix. Most often it is the new tests (wrong URL or auth setup, missing mocks, wrong settings), so fix those first.
+- Change the application code only if the output shows the fix itself is wrong.
+- Never weaken an assertion to make a real bug pass. Do not modify existing tests, conftest.py or shared fixtures, and do not touch migrations, CI config, Dockerfiles, dependency files, or settings/config files.
+- Keep the change as small as possible. You cannot run the tests; the pipeline re-runs them after you finish.
+{_hints_section(hints)}"""
 
 
 async def _run_query(prompt: str, repo_path: Path) -> str:
@@ -99,10 +124,37 @@ def run_fix_agent(
     repo_path: Path,
     report: ErrorReport,
     blame_candidates: list[BlameCandidate],
+    hints: str = "",
 ) -> FixResult:
-    prompt = _build_prompt(report, blame_candidates)
+    prompt = _build_prompt(report, blame_candidates, hints)
     summary = asyncio.run(_run_query(prompt, repo_path))
+    return _validate_changes(repo, summary)
 
+
+def run_repair_agent(
+    repo: git.Repo,
+    repo_path: Path,
+    report: ErrorReport,
+    previous: FixResult,
+    test_output: str,
+    hints: str = "",
+) -> FixResult:
+    """
+    Show the agent the failing test output and let it correct its own earlier work.
+
+    The earlier changes are still uncommitted in the working tree, so the same guardrails apply to
+    the whole diff (not just this round's edits): no disallowed paths, no edits to existing tests.
+    """
+    prompt = _build_repair_prompt(report, previous, test_output, hints)
+    summary = asyncio.run(_run_query(prompt, repo_path))
+    result = _validate_changes(repo, summary)
+    if result.patched:
+        # The PR describes the fix, not the test repairs the agent just made.
+        result = result.model_copy(update={"summary": previous.summary})
+    return result
+
+
+def _validate_changes(repo: git.Repo, summary: str) -> FixResult:
     changed_paths = _uncommitted_changed_paths(repo)
     if not changed_paths:
         return FixResult(patched=False, summary=summary or "Agent made no changes.")

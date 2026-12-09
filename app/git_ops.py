@@ -79,6 +79,25 @@ def commit_all(repo: git.Repo, message: str) -> bool:
     return True
 
 
+def uncommitted_diff(repo: git.Repo) -> str:
+    """
+    Everything the agent changed relative to HEAD, new files included, as one text diff.
+
+    Untracked files are rendered by hand rather than with `git add -N`: that would put them in
+    `git diff HEAD`, and the guardrail that rejects edits to existing tests would then mistake the
+    agent's new test files for modified ones.
+    """
+    parts = [repo.git.diff("HEAD")]
+    for rel in sorted(repo.untracked_files):
+        try:
+            text = (Path(repo.working_dir) / rel).read_text()
+        except (OSError, UnicodeDecodeError):
+            continue  # unreadable or binary: not worth showing
+        body = "\n".join(f"+{line}" for line in text.splitlines())
+        parts.append(f"--- /dev/null\n+++ b/{rel}\n{body}")
+    return "\n".join(p for p in parts if p)
+
+
 def push(repo: git.Repo, branch_name: str, push_url: str) -> None:
     repo.git.push(push_url, f"HEAD:refs/heads/{branch_name}", force=True)
 

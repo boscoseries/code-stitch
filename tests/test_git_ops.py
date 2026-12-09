@@ -151,3 +151,34 @@ def test_port_commit_reports_conflict_and_leaves_repo_clean(tmp_path):
     assert git_ops.port_commit(repo, fix_sha, "develop", "fix/abc") is False
 
     assert not repo.is_dirty(untracked_files=True)  # cherry-pick was aborted
+
+
+def test_uncommitted_diff_shows_edits_and_new_files_without_staging_them(tmp_path):
+    repo = git.Repo.init(tmp_path / "r")
+    repo.config_writer().set_value("user", "name", "T").release()
+    repo.config_writer().set_value("user", "email", "t@example.com").release()
+    (tmp_path / "r" / "a.py").write_text("x = 1\n")
+    repo.index.add(["a.py"])
+    repo.index.commit("init")
+
+    (tmp_path / "r" / "a.py").write_text("x = 2\n")
+    (tmp_path / "r" / "test_new.py").write_text("def test_a():\n    pass\n")
+
+    diff = git_ops.uncommitted_diff(repo)
+
+    assert "-x = 1" in diff and "+x = 2" in diff
+    assert "+++ b/test_new.py" in diff and "+def test_a():" in diff
+    # New files must stay untracked: staging them would make them look like edited existing tests.
+    assert repo.git.diff("--name-only", "HEAD").splitlines() == ["a.py"]
+    assert repo.untracked_files == ["test_new.py"]
+
+
+def test_uncommitted_diff_is_empty_for_a_clean_tree(tmp_path):
+    repo = git.Repo.init(tmp_path / "r")
+    repo.config_writer().set_value("user", "name", "T").release()
+    repo.config_writer().set_value("user", "email", "t@example.com").release()
+    (tmp_path / "r" / "a.py").write_text("x = 1\n")
+    repo.index.add(["a.py"])
+    repo.index.commit("init")
+
+    assert git_ops.uncommitted_diff(repo) == ""
