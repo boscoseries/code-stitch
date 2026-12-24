@@ -9,6 +9,7 @@ from claude_agent_sdk import ClaudeAgentOptions, query
 from pydantic import BaseModel
 
 from app.blame import BlameCandidate
+from app.config import settings
 from app.projects import is_test_path, touches_disallowed_path
 from app.schema import ErrorReport
 
@@ -75,9 +76,11 @@ Rules:
 {_hints_section(hints)}"""
 
 
-async def _run_query(prompt: str, repo_path: Path) -> str:
-    options = ClaudeAgentOptions(
+def _agent_options(repo_path: Path) -> ClaudeAgentOptions:
+    return ClaudeAgentOptions(
         cwd=str(repo_path),
+        # Empty means the SDK's own default; set STITCH_MODEL to pin it.
+        model=settings.stitch_model or None,
         # Least privilege: file tools plus read-only git. No blanket Bash — the agent can't
         # curl, read env vars, or run arbitrary commands. The pipeline runs the tests itself.
         allowed_tools=[
@@ -93,6 +96,10 @@ async def _run_query(prompt: str, repo_path: Path) -> str:
         permission_mode="acceptEdits",
         system_prompt="You are fixing a single production bug in an existing codebase. Be surgical.",
     )
+
+
+async def _run_query(prompt: str, repo_path: Path) -> str:
+    options = _agent_options(repo_path)
 
     final_text_parts = []
     async for message in query(prompt=prompt, options=options):

@@ -235,3 +235,19 @@ def test_repair_cannot_rewrite_an_existing_test(tmp_path, monkeypatch):
     result = agent_fix.run_repair_agent(repo, tmp_path, _report(), _fix_result(), "FAILED ...")
 
     assert result.patched is False and "existing test file" in result.rejected_reason
+
+
+def test_model_is_pinned_from_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_fix.settings, "stitch_model", "claude-opus-5-5")
+    assert agent_fix._agent_options(tmp_path).model == "claude-opus-5-5"
+
+
+def test_model_defaults_to_the_sdk_default_when_unset(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_fix.settings, "stitch_model", "")
+    assert agent_fix._agent_options(tmp_path).model is None
+
+
+def test_default_model_is_opus_5_5():
+    from app.config import Settings
+
+    assert Settings(_env_file=None).stitch_model == "claude-opus-5-5"

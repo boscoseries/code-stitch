@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     ingest_secret: str = ""
 
     anthropic_api_key: str = ""
+    # Model the fix agent runs on. Set STITCH_MODEL to override; empty falls back to the Agent SDK's default.
+    stitch_model: str = "claude-opus-5-5"
 
     github_app_id: str = ""
     github_app_private_key_path: str = ""

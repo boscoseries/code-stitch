@@ -21,6 +21,7 @@ Stitch runs as three containers from one image: `redis`, `ingest` (FastAPI, port
 1. **Configure.** `cp .env.example .env` and fill it in:
    - `INGEST_SECRET` — must equal `AUTOFIX_INGEST_SECRET` on every producer.
    - `ANTHROPIC_API_KEY`
+   - Optional `STITCH_MODEL` — the model the fix agent runs on. Defaults to `claude-opus-5-5`; set it to another model id to override, or to empty to use the Agent SDK's own default.
    - `GITHUB_APP_ID` and the App's private key. Put the `.pem` next to `docker-compose.yml`; compose mounts it read-only at `/app/github-app.pem`, which is what `GITHUB_APP_PRIVATE_KEY_PATH` points to. Update the filename in `docker-compose.yml` if yours differs.
    - `<SERVICE>_GITHUB_INSTALLATION_ID` for each registered project (e.g. `AXON_API_GITHUB_INSTALLATION_ID`).
    - Optional notifications: `SLACK_WEBHOOK_URL`, or `SMTP_*` plus `ADMIN_EMAILS`. If your network blocks port 587, try `SMTP_PORT=2525` with a provider that supports it.
