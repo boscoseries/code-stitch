@@ -124,8 +124,9 @@ def notify_pr_opened(
     if draft:
         delivered = _dispatch(
             f"[Stitch] Draft fix PR opened for {service_name}",
-            f"Stitch opened a DRAFT fix PR for {service_name}: the existing tests pass, but the regression "
-            f"test(s) it added are failing and need a person to fix them before merging.\n{summary}\n{pr_url}",
+            f"Stitch opened a DRAFT fix PR for {service_name} because the test suite is still failing with "
+            f"this change. The PR description says which tests fail and whether any existing ones do. "
+            f"Do not merge until that is understood.\n{summary}\n{pr_url}",
         )
     else:
         delivered = _dispatch(

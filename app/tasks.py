@@ -24,10 +24,20 @@ def _is_new_test(path: str, new_test_paths: list[str]) -> bool:
     return any(t == path or t.endswith("/" + path) for t in new_test_paths)
 
 
-def _only_new_tests_failed(output: str, new_test_paths: list[str]) -> bool:
-    """True when every failing test file is one the agent added: the existing suite is fine."""
+def _failure_warning(output: str, new_test_paths: list[str], attempts: int) -> str:
+    """Draft-PR warning that says which tests are red: only the agent's, or existing ones too."""
     failed = failed_test_files(output)
-    return bool(failed) and all(_is_new_test(p, new_test_paths) for p in failed)
+    repaired = f" even after Stitch let the agent repair them {attempts} time(s)" if attempts else ""
+    if failed and all(_is_new_test(p, new_test_paths) for p in failed):
+        return (
+            "⚠️ **Opened as a draft.** The existing tests pass, but the regression test(s) added with this "
+            f"fix are failing{repaired}. Fix or replace the test(s) before merging."
+        )
+    return (
+        "⚠️ **Opened as a draft. Do not merge until the failing tests are understood.** The test suite "
+        f"fails with this change{repaired}, and that includes tests that were not added by Stitch, so the "
+        "fix may be wrong or incomplete."
+    )
 
 
 def _safe_diff(repo) -> str:
@@ -205,21 +215,13 @@ def process_error_report(self, report_dict: dict) -> None:
                 workdir, project.setup_commands, project.test_command, venv_key=project.service_name
             )
 
+        # A red suite no longer blocks the PR: a person reviews it anyway. It is opened as a draft
+        # with the failing output in the description, whether the red tests are the agent's own or
+        # existing ones.
         draft = False
         if not test_result.passed:
-            if _only_new_tests_failed(test_result.output, fix_result.test_paths):
-                # The existing suite is fine; only the regression test(s) the agent added are red.
-                # A draft PR keeps the fix and lets a person finish the test.
-                draft = True
-                logger.info(
-                    f"[stitch] {report.fingerprint}: only the new regression tests fail — will open a draft PR"
-                )
-            else:
-                logger.info(f"[stitch] fix for {report.fingerprint} failed tests — skipping PR")
-                _report_failed_fix(
-                    repo, report, "Generated fix failed the test suite.", test_result.output, run_id
-                )
-                return
+            draft = True
+            logger.info(f"[stitch] {report.fingerprint}: tests still failing — will open a draft PR")
 
         commit_message = f"Autofix: {report.exception_type} in {report.service_name}\n\n{fix_result.summary}"
         git_ops.commit_all(repo, commit_message)
@@ -239,22 +241,9 @@ def process_error_report(self, report_dict: dict) -> None:
             # The suite passed on the reported code; the ported tree is different code, so test it too.
             ported = run_tests(workdir, project.setup_commands, project.test_command, venv_key=project.service_name)
             if not ported.passed:
-                if _only_new_tests_failed(ported.output, fix_result.test_paths):
-                    draft = True
-                    test_result = ported
-                else:
-                    tail = ported.output[-1500:]
-                    logger.info(
-                        f"[stitch] ported fix for {report.fingerprint} failed tests on {base_branch} — skipping PR"
-                    )
-                    notify.notify_failure(
-                        report.fingerprint,
-                        report.service_name,
-                        f"The fix passed on {', '.join(containing)} but fails the test suite once ported onto "
-                        f"{base_branch}. No PR was opened.\n\n{tail}",
-                        run_id=run_id,
-                    )
-                    return
+                draft = True
+                test_result = ported
+                logger.info(f"[stitch] ported fix for {report.fingerprint} fails tests on {base_branch} — draft PR")
 
         push_url = github_pr.authenticated_push_url(project.repo_url, token)
         git_ops.push(repo, branch_name, push_url)
@@ -285,9 +274,7 @@ def process_error_report(self, report_dict: dict) -> None:
             + f"## Regression test\n{test_section}\n\n"
             + (
                 f"## Tests run\n```\n$ {' '.join(project.test_command)}\n```\n"
-                "⚠️ **Opened as a draft.** The existing tests pass, but the regression test(s) added with "
-                "this fix are failing, even after Stitch let the agent repair them "
-                f"{attempts} time(s). Fix or replace the test(s) before merging. Output tail:\n"
+                f"{_failure_warning(test_result.output, fix_result.test_paths, attempts)} Output tail:\n"
                 f"```\n{test_result.output[-1500:]}\n```\n\n"
                 if draft
                 else f"## Tests run\n```\n$ {' '.join(project.test_command)}\n```\nPassed.\n\n"

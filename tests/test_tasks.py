@@ -47,13 +47,13 @@ def env(monkeypatch, tmp_path):
     return SimpleNamespace(redis=redis_client, failures=failures, tmp=tmp_path)
 
 
-def test_failed_tests_notify_and_cleanup(env, monkeypatch):
-    monkeypatch.setattr(tasks, "run_fix_agent", lambda *a: FixResult(patched=True, summary="s"))
-    monkeypatch.setattr(tasks, "run_tests", lambda *a, **k: TestResult(passed=False, output="FAILED"))
+def test_failed_tests_open_a_draft_pr_and_clean_up(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_OLD], max_repairs=0)
 
     tasks.process_error_report.run(_report_dict())
 
-    assert len(env.failures) == 1 and "FAILED" in env.failures[0]
+    assert [o.draft for o in seen.opened] == [True]
+    assert env.failures == []
     assert not (env.tmp / "axon-api" / "abcdef123456").exists()
 
 
@@ -176,14 +176,19 @@ def test_fix_that_does_not_apply_onto_develop_opens_no_pr(env, monkeypatch):
     assert len(env.failures) == 1 and "does not apply" in env.failures[0]
 
 
-def test_ported_fix_failing_tests_on_develop_opens_no_pr(env, monkeypatch):
+def test_ported_fix_failing_tests_on_develop_opens_a_draft_pr(env, monkeypatch):
     _repo_with_head(monkeypatch)
+    drafts = []
     seen = _stub_pipeline_through_tests(env, monkeypatch, containing=["master"], port_tests_pass=False)
+    monkeypatch.setattr(
+        tasks.github_pr, "open_pull_request",
+        lambda *a, **k: drafts.append(k.get("draft")) or seen.opened.append(k.get("base_branch")) or "http://pr",
+    )
 
     tasks.process_error_report.run(_report_dict())
 
-    assert seen.opened == []
-    assert len(env.failures) == 1 and "once ported" in env.failures[0]
+    assert seen.opened == ["develop"] and drafts == [True]
+    assert env.failures == []
 
 
 # --- repair loop, draft PRs and kept diffs --------------------------------------------------
@@ -262,7 +267,7 @@ def test_repairs_are_bounded(env, monkeypatch):
     tasks.process_error_report.run(_report_dict())
 
     assert len(seen.repairs) == 2 and seen.runs == 3  # first run + one re-run per repair
-    assert seen.opened == []
+    assert [o.draft for o in seen.opened] == [True]  # still red afterwards: opened as a draft
 
 
 def test_only_new_tests_failing_after_repairs_opens_a_draft_pr(env, monkeypatch):
@@ -276,24 +281,24 @@ def test_only_new_tests_failing_after_repairs_opens_a_draft_pr(env, monkeypatch)
     assert env.failures == []
 
 
-def test_a_failing_existing_test_never_opens_a_pr_and_keeps_the_diff(env, monkeypatch, tmp_path):
-    seen = _drive(env, monkeypatch, [FAIL_OLD], max_repairs=0, diffs="THE-GENERATED-FIX")
+def test_a_failing_existing_test_opens_a_draft_with_a_stronger_warning(env, monkeypatch):
+    seen = _drive(env, monkeypatch, [FAIL_OLD], max_repairs=0)
 
     tasks.process_error_report.run(_report_dict())
 
-    assert seen.opened == []
-    assert len(env.failures) == 1
-    assert "THE-GENERATED-FIX" in env.failures[0] and "Full diff saved" in env.failures[0]
-    saved = list((tmp_path / "failed-fixes").glob("axon-api-abcdef123456.diff"))
-    assert len(saved) == 1 and "THE-GENERATED-FIX" in saved[0].read_text() and "FAILED" in saved[0].read_text()
+    assert [o.draft for o in seen.opened] == [True]
+    body = seen.opened[0].body
+    assert "Do not merge" in body and "not added by Stitch" in body and FAIL_OLD.strip() in body
+    assert seen.notified == [True] and env.failures == []
 
 
-def test_mixed_old_and_new_failures_are_not_drafted(env, monkeypatch):
+def test_mixed_old_and_new_failures_get_the_stronger_warning(env, monkeypatch):
     seen = _drive(env, monkeypatch, [FAIL_NEW + FAIL_OLD], max_repairs=0)
 
     tasks.process_error_report.run(_report_dict())
 
-    assert seen.opened == [] and len(env.failures) == 1
+    assert [o.draft for o in seen.opened] == [True]
+    assert "Do not merge" in seen.opened[0].body
 
 
 def test_repair_that_changes_nothing_stops_the_loop(env, monkeypatch):
@@ -302,7 +307,7 @@ def test_repair_that_changes_nothing_stops_the_loop(env, monkeypatch):
     tasks.process_error_report.run(_report_dict())
 
     assert len(seen.repairs) == 1 and seen.runs == 1  # gave up after the first no-op repair
-    assert len(env.failures) == 1
+    assert [o.draft for o in seen.opened] == [True] and env.failures == []
 
 
 def test_rejected_repair_is_reported_and_stops(env, monkeypatch):
